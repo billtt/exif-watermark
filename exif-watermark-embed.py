@@ -42,7 +42,7 @@ def get_image_metadata(image_path):
             return {}
 
 
-def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_size, center):
+def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_size, center, paddings):
     try:
         # Open the original image
         original = Image.open(input_path).convert('RGBA')
@@ -51,8 +51,14 @@ def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_siz
         sig_height = int(signature.height * sig_width / signature.width)
         signature = signature.resize((sig_width, sig_height), Image.LANCZOS)
 
-        padding = int(original.width * 0.01)
-        sig_x = int(original.width / 2 - sig_width / 2) if center else padding
+        pad_sig_left = int(original.width * paddings['sig_left'])
+        pad_sig_bottom = int(original.width * paddings['sig_bottom'])
+        pad_exif_right = int(original.width * paddings['exif_right'])
+        pad_exif_bottom = int(original.width * paddings['exif_bottom'])
+
+        base_padding = int(original.width * 0.01)
+        # the signature's edge paddings only apply when it is not centered
+        sig_x = int(original.width / 2 - sig_width / 2) if center else base_padding + pad_sig_left
 
         watermark = Image.new('RGBA', (original.width, original.height))
         draw = ImageDraw.Draw(watermark)
@@ -100,15 +106,16 @@ def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_siz
             if center:
                 x = int((watermark.width - text_width) / 2)
             else:
-                x = watermark.width - text_width - text_right_padding
-            y = watermark.height - text_height - text_bottom_padding
+                x = watermark.width - text_width - text_right_padding - pad_exif_right
+            y = watermark.height - text_height - text_bottom_padding - pad_exif_bottom
 
             # Add the text to the watermark template
             draw.text((x, y), text, font=font, fill=(128, 128, 128, 128))
 
-        sig_y = original.height - sig_height - padding
+        sig_y = original.height - sig_height - base_padding - (0 if center else pad_sig_bottom)
         if center and not no_exif:
-            sig_y -= (text_height + text_bottom_padding)
+            # keep the signature above the text as the text moves up with the padding
+            sig_y -= (text_height + text_bottom_padding + pad_exif_bottom)
 
         watermark.paste(signature, (sig_x, sig_y), signature if signature.mode == 'RGBA' else None)
 
@@ -124,7 +131,7 @@ def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_siz
         print(f"An error occurred: {e}")
 
 
-def main(folder_path, no_exif, sig_size, center):
+def main(folder_path, no_exif, sig_size, center, paddings):
     for root, dirs, files in os.walk(folder_path):
         for file in files:
             if file.lower().endswith(".jpg") and not file.endswith("-sig.jpg"):
@@ -136,7 +143,7 @@ def main(folder_path, no_exif, sig_size, center):
                     metadata = get_image_metadata(input_path)
 
                 # Create a watermarked image with the metadata
-                create_watermarked_image(input_path, input_path[:-4] + '-sig.jpg', metadata, no_exif, sig_size, center)
+                create_watermarked_image(input_path, input_path[:-4] + '-sig.jpg', metadata, no_exif, sig_size, center, paddings)
 
 
 if __name__ == "__main__":
@@ -145,7 +152,26 @@ if __name__ == "__main__":
     parser.add_argument("--no-exif", action="store_true", help="Do not add EXIF text to the watermark")
     parser.add_argument("--center", action="store_true", help="Center the signature")
     parser.add_argument("--size", type=float, default=0.15, help="Signature ratio (default: 0.15)")
+    parser.add_argument("--padding", type=float, default=0.0,
+                        help="Extra padding from the edges as a ratio of image width (default: 0); "
+                             "applies to all four paddings below unless overridden; "
+                             "for the signature it only applies when --center is not used")
+    parser.add_argument("--padding-sig-left", type=float, default=None,
+                        help="Signature left padding (default: --padding)")
+    parser.add_argument("--padding-sig-bottom", type=float, default=None,
+                        help="Signature bottom padding (default: --padding)")
+    parser.add_argument("--padding-exif-right", type=float, default=None,
+                        help="EXIF text right padding (default: --padding)")
+    parser.add_argument("--padding-exif-bottom", type=float, default=None,
+                        help="EXIF text bottom padding (default: --padding)")
 
     args = parser.parse_args()
 
-    main(args.directory, args.no_exif, args.size, args.center)
+    paddings = {
+        'sig_left': args.padding_sig_left if args.padding_sig_left is not None else args.padding,
+        'sig_bottom': args.padding_sig_bottom if args.padding_sig_bottom is not None else args.padding,
+        'exif_right': args.padding_exif_right if args.padding_exif_right is not None else args.padding,
+        'exif_bottom': args.padding_exif_bottom if args.padding_exif_bottom is not None else args.padding,
+    }
+
+    main(args.directory, args.no_exif, args.size, args.center, paddings)
