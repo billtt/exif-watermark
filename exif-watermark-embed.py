@@ -1,10 +1,47 @@
 import os
 import sys
+import subprocess
 import exifread
 import blend_modes
 import numpy
 import argparse
+from datetime import datetime
 from PIL import Image, ImageDraw, ImageFont, ExifTags
+
+
+def get_date_taken(image_path):
+    """Return the EXIF DateTimeOriginal string, or None if unavailable."""
+    with Image.open(image_path) as img:
+        exif_data = img._getexif()
+    if not exif_data:
+        return None
+    for tag_id, value in exif_data.items():
+        if ExifTags.TAGS.get(tag_id) == 'DateTimeOriginal':
+            return value
+    return None
+
+
+def set_file_times_from_date(output_path, date_taken):
+    """Set the file's modified/created times to the EXIF capture time."""
+    if not date_taken or date_taken == 'Unknown':
+        return
+    try:
+        dt = datetime.strptime(str(date_taken), "%Y:%m:%d %H:%M:%S")
+    except ValueError:
+        print(f"Could not parse capture time '{date_taken}' for {output_path}")
+        return
+
+    timestamp = dt.timestamp()
+    os.utime(output_path, (timestamp, timestamp))
+
+    # On macOS, also set the creation ("Content created") time via SetFile.
+    try:
+        subprocess.run(
+            ["SetFile", "-d", dt.strftime("%m/%d/%Y %H:%M:%S"), output_path],
+            check=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        pass
 
 
 def get_image_metadata(image_path):
@@ -42,7 +79,7 @@ def get_image_metadata(image_path):
             return {}
 
 
-def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_size, center):
+def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_size, center, date_taken):
     try:
         # Open the original image
         original = Image.open(input_path).convert('RGBA')
@@ -120,6 +157,9 @@ def create_watermarked_image(input_path, output_path, metadata, no_exif, sig_siz
         # Save the final image
         output.save(output_path, quality=95, exif=exif_data)
 
+        # Match the output file's timestamps to the EXIF capture time
+        set_file_times_from_date(output_path, date_taken)
+
     except Exception as e:
         print(f"An error occurred: {e}")
 
@@ -135,8 +175,11 @@ def main(folder_path, no_exif, sig_size, center):
                 if not no_exif:
                     metadata = get_image_metadata(input_path)
 
+                # Capture time is needed regardless of the --no-exif flag
+                date_taken = get_date_taken(input_path)
+
                 # Create a watermarked image with the metadata
-                create_watermarked_image(input_path, input_path[:-4] + '-sig.jpg', metadata, no_exif, sig_size, center)
+                create_watermarked_image(input_path, input_path[:-4] + '-sig.jpg', metadata, no_exif, sig_size, center, date_taken)
 
 
 if __name__ == "__main__":
